@@ -815,7 +815,7 @@ const Sidebar: React.FC = () => {
             </button>
             <Info isCollapsed={isCollapsed} />
             <div className="flex w-full items-center justify-center px-3 py-1 text-xs text-muted-foreground">
-              v0.4.0
+              v0.4.1
             </div>
           </div>
         )}
