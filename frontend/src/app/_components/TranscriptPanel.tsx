@@ -45,14 +45,21 @@ export function TranscriptPanel({
       endTime: t.audio_end_time,
       text: t.text,
       confidence: t.confidence,
+      speaker_id: t.speaker_id,
+      speaker_label: t.speaker_label,
+      speaker_color: t.speaker_color,
+      is_overlap: t.is_overlap,
+      diarization_status: t.diarization_status,
+      diarization_method: t.diarization_method,
+      diarization_confidence: t.diarization_confidence,
     })),
     [transcripts]
   );
 
   return (
-    <div ref={transcriptContainerRef} className="w-full border-r border-gray-200 bg-white flex flex-col overflow-y-auto">
+    <div ref={transcriptContainerRef} className="w-full border-r border-border bg-card flex flex-col overflow-y-auto">
       {/* Title area - Sticky header */}
-      <div className="sticky top-0 z-10 bg-white p-4 border-gray-200">
+      <div className="sticky top-0 z-10 bg-card p-4 border-border">
         <div className="flex flex-col space-y-3">
           <div className="flex  flex-col space-y-2">
             <div className="flex justify-center  items-center space-x-2">

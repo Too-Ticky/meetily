@@ -7,6 +7,16 @@ import { configService, ModelConfig } from '@/services/configService';
 import { invoke } from '@tauri-apps/api/core';
 import Analytics from '@/lib/analytics';
 import { BetaFeatures, BetaFeatureKey, loadBetaFeatures, saveBetaFeatures } from '@/types/betaFeatures';
+import { DEFAULT_DIARIZATION_SETTINGS, type DiarizationSettings } from '@/types/diarization';
+import {
+  applyEffectiveTheme,
+  parseThemeMode,
+  resolveEffectiveTheme,
+  THEME_STORAGE_KEY,
+  type ThemeMode,
+} from '@/lib/theme';
+
+export type { ThemeMode } from '@/lib/theme';
 
 export interface OllamaModel {
   name: string;
@@ -62,10 +72,18 @@ interface ConfigContextType {
   // UI preferences
   showConfidenceIndicator: boolean;
   toggleConfidenceIndicator: (checked: boolean) => void;
+  themeMode: ThemeMode;
+  setThemeMode: (mode: ThemeMode) => void;
+  isDarkTheme: boolean;
 
   // Beta features
   betaFeatures: BetaFeatures;
   toggleBetaFeature: (featureKey: BetaFeatureKey, enabled: boolean) => void;
+
+  // Speaker diarization settings
+  diarizationSettings: DiarizationSettings;
+  isLoadingDiarizationSettings: boolean;
+  updateDiarizationSettings: (settings: DiarizationSettings) => Promise<void>;
 
   // Ollama models
   models: OllamaModel[];
@@ -95,6 +113,20 @@ interface ConfigContextType {
 
 const ConfigContext = createContext<ConfigContextType | undefined>(undefined);
 
+function getStoredSummarySystemPrompt() {
+  if (typeof window === 'undefined') return '';
+  return localStorage.getItem('summarySystemPrompt') || '';
+}
+
+function getStoredThemeMode(): ThemeMode {
+  if (typeof window === 'undefined') return 'system';
+
+  try {
+    return parseThemeMode(window.localStorage.getItem(THEME_STORAGE_KEY));
+  } catch {
+    return 'system';
+  }
+}
 
 export function ConfigProvider({ children }: { children: ReactNode }) {
   // Model configuration state
@@ -102,7 +134,8 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
     provider: 'ollama',
     model: 'llama3.2:latest',
     whisperModel: 'large-v3',
-    ollamaEndpoint: null
+    ollamaEndpoint: null,
+    summarySystemPrompt: getStoredSummarySystemPrompt(),
   });
 
   // Transcript model configuration state
@@ -154,6 +187,13 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
     return true;
   });
 
+  const [themeMode, setThemeModeState] = useState<ThemeMode>(() => getStoredThemeMode());
+  const [isDarkTheme, setIsDarkTheme] = useState(
+    () =>
+      typeof document !== 'undefined' &&
+      document.documentElement.classList.contains('dark'),
+  );
+
   // Summary configs
   const [isAutoSummary, setisAutoSummary] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {
@@ -167,6 +207,10 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
   const [betaFeatures, setBetaFeatures] = useState<BetaFeatures>(() => {
     return loadBetaFeatures();
   });
+
+  // Speaker diarization settings state
+  const [diarizationSettings, setDiarizationSettings] = useState<DiarizationSettings>(DEFAULT_DIARIZATION_SETTINGS);
+  const [isLoadingDiarizationSettings, setIsLoadingDiarizationSettings] = useState(false);
 
   // Preference settings state (lazy loaded)
   const [notificationSettings, setNotificationSettings] = useState<NotificationSettings | null>(null);
@@ -252,6 +296,7 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
                   maxTokens: customConfig.maxTokens,
                   temperature: customConfig.temperature,
                   topP: customConfig.topP,
+                  summarySystemPrompt: prev.summarySystemPrompt ?? getStoredSummarySystemPrompt(),
                 }));
 
                 // Seed per-provider model cache from DB
@@ -275,6 +320,7 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
             model: data.model || prev.model,
             whisperModel: data.whisperModel || prev.whisperModel,
             ollamaEndpoint: data.ollamaEndpoint,
+            summarySystemPrompt: prev.summarySystemPrompt ?? getStoredSummarySystemPrompt(),
           }));
 
           // Seed per-provider model cache from DB
@@ -324,7 +370,10 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
       const { listen } = await import('@tauri-apps/api/event');
       const unlisten = await listen<ModelConfig>('model-config-updated', (event) => {
         console.log('[ConfigContext] Received model-config-updated event:', event.payload);
-        setModelConfig(event.payload);
+        setModelConfig(prev => ({
+          ...event.payload,
+          summarySystemPrompt: event.payload.summarySystemPrompt ?? prev.summarySystemPrompt ?? getStoredSummarySystemPrompt(),
+        }));
 
         // Update provider-specific key when config changes
         if (event.payload.apiKey && event.payload.provider !== 'custom-openai') {
@@ -361,6 +410,24 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
     loadDevicePreferences();
   }, []);
 
+  // Load speaker diarization settings on mount
+  useEffect(() => {
+    const loadDiarizationSettings = async () => {
+      setIsLoadingDiarizationSettings(true);
+      try {
+        const settings = await configService.getDiarizationSettings();
+        setDiarizationSettings(settings);
+      } catch (error) {
+        console.error('[ConfigContext] Failed to load diarization settings:', error);
+        setDiarizationSettings(DEFAULT_DIARIZATION_SETTINGS);
+      } finally {
+        setIsLoadingDiarizationSettings(false);
+      }
+    };
+
+    loadDiarizationSettings();
+  }, []);
+
   // Calculate model options based on available models
   const modelOptions: Record<ModelConfig['provider'], string[]> = {
     ollama: models.map(model => model.name),
@@ -381,6 +448,33 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
     // Trigger a custom event to notify other components
     window.dispatchEvent(new CustomEvent('confidenceIndicatorChanged', { detail: checked }));
   }, []);
+
+  const setThemeMode = useCallback((mode: ThemeMode) => {
+    setThemeModeState(mode);
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(THEME_STORAGE_KEY, mode);
+      } catch {}
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    const applyTheme = () => {
+      const effectiveTheme = resolveEffectiveTheme(themeMode, media.matches);
+      applyEffectiveTheme(effectiveTheme);
+      setIsDarkTheme(effectiveTheme === 'dark');
+    };
+
+    applyTheme();
+
+    if (themeMode !== 'system') return;
+
+    media.addEventListener('change', applyTheme);
+    return () => media.removeEventListener('change', applyTheme);
+  }, [themeMode]);
 
   const toggleIsAutoSummary = useCallback((checked: boolean) => {
     setisAutoSummary(checked);
@@ -403,6 +497,11 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
 
       return updated;
     });
+  }, []);
+
+  const updateDiarizationSettings = useCallback(async (settings: DiarizationSettings) => {
+    setDiarizationSettings(settings);
+    await configService.saveDiarizationSettings(settings);
   }, []);
 
   // Update individual provider API key
@@ -497,8 +596,14 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
     setSelectedLanguage: handleSetSelectedLanguage,
     showConfidenceIndicator,
     toggleConfidenceIndicator,
+    themeMode,
+    setThemeMode,
+    isDarkTheme,
     betaFeatures,
     toggleBetaFeature,
+    diarizationSettings,
+    isLoadingDiarizationSettings,
+    updateDiarizationSettings,
     models,
     modelOptions,
     error,
@@ -519,8 +624,14 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
     handleSetSelectedLanguage,
     showConfidenceIndicator,
     toggleConfidenceIndicator,
+    themeMode,
+    setThemeMode,
+    isDarkTheme,
     betaFeatures,
     toggleBetaFeature,
+    diarizationSettings,
+    isLoadingDiarizationSettings,
+    updateDiarizationSettings,
     models,
     modelOptions,
     error,
